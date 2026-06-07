@@ -1,0 +1,14 @@
+# vscode
+.vscode/settings.json
+
+# ESP-IDF
+build
+managed_components
+sdkconfig
+sdkconfig.old
+dependencies.lock
+
+.clangd
+
+# MacOS
+*.DS_Store

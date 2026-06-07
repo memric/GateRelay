@@ -1,0 +1,8 @@
+test/.settings/language.settings.xml
+test/Debug
+client/build-FWTP_Client-*
+test/Release
+test/build
+build*
+pyFWTP/.settings
+pyFWTP/__pycache__

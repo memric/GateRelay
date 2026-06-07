@@ -1,0 +1,3 @@
+[submodule "main/FWTP"]
+	path = components/ota/FWTP
+	url = https://github.com/memric/FWTP

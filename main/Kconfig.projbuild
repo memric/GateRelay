@@ -1,0 +1,26 @@
+menu "Controller Configuration"
+
+    config SYS_SENDING_PERIOD
+        int "System Information sending period, ms"
+        default 5000
+        help
+            System Information sending period, ms.
+
+    config SYS_TEMP_SENSOR_ENABLE
+        bool "Enable SoC temperature sensor"
+        default y
+        help
+            Enable SoC temperature sensor.
+
+    config STATE_SENDING_PERIOD
+        int "Gates state sending period, ms"
+        default 1000
+        help
+            Gates state sending period, ms.
+
+    config RELAY_PULSE_DURATION
+        int "Duration of relay pulse, ms"
+        default 500
+        help
+            Duration of relay pulse, ms.
+endmenu
