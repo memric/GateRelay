@@ -2,7 +2,7 @@ menu "MQTT Configuration"
     
     menuconfig MQTT_EN
         bool "Enable MQTT"
-        default n
+        default y
         help
             Enable MQTT functionality.
 

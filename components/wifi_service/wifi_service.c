@@ -39,6 +39,7 @@ static int s_retry_num            = 0;
 static const char *TAG            = "WIFI SERVICE";
 static uint32_t reconn_cntr       = 0;
 static bool connected             = false;
+static char ip_addr[16]           = {'\0'}; /*! IP address string */
 
 void ReconnectTimerCallback(TimerHandle_t xTimer);
 void WifiServiceThread(void *argument);
@@ -79,8 +80,10 @@ static void WifiServiceEventHandler(void *arg, esp_event_base_t event_base, int3
         ip_event_got_ip_t *event = (ip_event_got_ip_t *) event_data;
         ESP_LOGI(TAG, "got ip:" IPSTR, IP2STR(&event->ip_info.ip));
 
-        // snprintf(sys_info.ip_addr, sizeof(sys_info.ip_addr), IPSTR, IP2STR(&event->ip_info.ip));
-        // sys_info.ip_addr[sizeof(sys_info.ip_addr) - 1] = '\0';
+        WIFI_SERVICE_LOCK();
+        snprintf(ip_addr, sizeof(ip_addr), IPSTR, IP2STR(&event->ip_info.ip));
+        ip_addr[sizeof(ip_addr) - 1] = '\0';
+        WIFI_SERVICE_UNLOCK();
 
         s_retry_num = 0;
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
@@ -289,4 +292,26 @@ uint32_t WifiServiceGetReconnectCounter(void)
     WIFI_SERVICE_UNLOCK();
 
     return counter;
+}
+
+/**
+ * @brief Get current IP address
+ * 
+ * Copies the current IP address string into the provided buffer.
+ * Thread-safe access to the internal IP address storage.
+ * 
+ * @param[out] buffer       Buffer to store the IP address string
+ * @param[in]  buffer_size  Size of the provided buffer
+ */
+void WifiServiceGetIpAddress(char *buffer, size_t buffer_size)
+{
+    if (buffer == NULL || buffer_size == 0)
+    {
+        return;
+    }
+
+    WIFI_SERVICE_LOCK();
+    strncpy(buffer, ip_addr, buffer_size - 1);
+    buffer[buffer_size - 1] = '\0';
+    WIFI_SERVICE_UNLOCK();
 }

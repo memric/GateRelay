@@ -3,11 +3,14 @@
 #include "driver/temperature_sensor.h"
 #endif /* CONFIG_SYS_TEMP_SENSOR_ENABLE */
 #include "esp_app_desc.h"
+#include "esp_attr.h"
 #include "esp_event.h"
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/event_groups.h"
+#include "freertos/timers.h"
 #include "nvs_flash.h"
 #include <math.h>
 #include <string.h>
@@ -49,8 +52,22 @@
         xTimerStart(RELAY_GET_TIMER(r), 0);                                                                            \
     }
 
+#define OPEN_CLOSE_RELAY 2
+
 #define IS_IN_ACTIVE_1() (gpio_get_level(IN1_PIN) == 0)
 #define IS_IN_ACTIVE_2() (gpio_get_level(IN2_PIN) == 0)
+
+#define INVERT_INPUTS    0
+
+#if INVERT_INPUTS
+#define IS_GATE_CLOSED() (!IS_IN_ACTIVE_1() && IS_IN_ACTIVE_2())
+#define IS_GATE_OPENED() (IS_IN_ACTIVE_1() && !IS_IN_ACTIVE_2())
+#else
+#define IS_GATE_CLOSED() (IS_IN_ACTIVE_1() && !IS_IN_ACTIVE_2())
+#define IS_GATE_OPENED() (!IS_IN_ACTIVE_1() && IS_IN_ACTIVE_2())
+#endif /* INVERT_INPUTS */
+
+#define STATE_EVENT_INPUT_CHANGED BIT0
 
 typedef struct
 {
@@ -58,19 +75,32 @@ typedef struct
     float temp;           /*! SoC temperature */
 #endif                    /* CONFIG_SYS_TEMP_SENSOR_ENABLE */
     uint32_t reconn_cntr; /*! Reconnect counter */
-    bool connected;       /*! Connected */
     char ip_addr[16];     /*! IP address string */
 } sys_info_t;
 
-static TimerHandle_t led_timer = NULL;
-static const char *TAG         = "MAIN";
-static sys_info_t sys_info     = {
+typedef struct 
+{
+    uint32_t open_count;
+    uint32_t close_count;
+    TickType_t last_open_time;
+    TickType_t last_close_time;
+} state_info_t;
+
+static TimerHandle_t led_timer              = NULL;
+static EventGroupHandle_t state_event_group = NULL;
+static const char *TAG                      = "MAIN";
+static sys_info_t sys_info                  = {
 #if CONFIG_SYS_TEMP_SENSOR_ENABLE
     .temp = -273.F,
 #endif /* CONFIG_SYS_TEMP_SENSOR_ENABLE */
     .reconn_cntr = 0,
-    .connected   = false,
     .ip_addr     = {'\0'}
+};
+static state_info_t state_info = {
+    .open_count = 0,
+    .close_count = 0,
+    .last_open_time = 0,
+    .last_close_time = 0
 };
 RELAY_TIMER_DEFINE(1);
 RELAY_TIMER_DEFINE(2);
@@ -79,6 +109,40 @@ void LedTimerCallback(TimerHandle_t xTimer);
 void RelayTimerCallback(TimerHandle_t xTimer);
 int32_t SendState(void);
 int32_t SendSysInfo(sys_info_t *sys_info);
+
+static void IRAM_ATTR input_gpio_isr_handler(void *arg)
+{
+    // gpio_num_t gpio_num                   = (gpio_num_t) (uintptr_t) arg;
+    BaseType_t higher_priority_task_woken = pdFALSE;
+    // const bool pin_level                   = gpio_get_level(gpio_num) != 0;
+
+    if (IS_GATE_OPENED())
+    {
+        state_info.open_count++;
+        state_info.last_open_time = xTaskGetTickCount();
+    }
+    else if (IS_GATE_CLOSED())
+    {
+        state_info.close_count++;
+        state_info.last_close_time = xTaskGetTickCount();
+    }
+
+    // if (gpio_num == IN1_PIN)
+    // {
+    //     // TODO
+    // }
+    // else if (gpio_num == IN2_PIN)
+    // {
+    //     // TODO
+    // }
+
+    xEventGroupSetBitsFromISR(state_event_group, STATE_EVENT_INPUT_CHANGED, &higher_priority_task_woken);
+
+    if (higher_priority_task_woken != pdFALSE)
+    {
+        portYIELD_FROM_ISR();
+    }
+}
 
 void relay_pulse(uint8_t relay_num)
 {
@@ -89,6 +153,18 @@ void relay_pulse(uint8_t relay_num)
     else if (relay_num == 2)
     {
         RELAY_PULSE(2);
+    }
+}
+
+void gate_set(bool open)
+{
+    if (open && IS_GATE_CLOSED())
+    {
+        RELAY_PULSE(OPEN_CLOSE_RELAY);
+    }
+    else if (!open && IS_GATE_OPENED())
+    {
+        RELAY_PULSE(OPEN_CLOSE_RELAY);
     }
 }
 
@@ -146,12 +222,21 @@ void app_main(void)
     gpio_config(&io_conf);
 
     /* Inputs config */
-    io_conf.intr_type    = GPIO_INTR_DISABLE;
+    io_conf.intr_type    = GPIO_INTR_ANYEDGE;
     io_conf.mode         = GPIO_MODE_INPUT;
     io_conf.pin_bit_mask = (1ULL << IN1_PIN) | (1ULL << IN2_PIN);
     io_conf.pull_down_en = 0;
     io_conf.pull_up_en   = 1;
     gpio_config(&io_conf);
+
+    if (state_event_group == NULL)
+    {
+        state_event_group = xEventGroupCreate();
+    }
+
+    ESP_ERROR_CHECK(gpio_install_isr_service(0));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(IN1_PIN, input_gpio_isr_handler, (void *) (uintptr_t) IN1_PIN));
+    ESP_ERROR_CHECK(gpio_isr_handler_add(IN2_PIN, input_gpio_isr_handler, (void *) (uintptr_t) IN2_PIN));
 
     /* Initialize WiFi */
     esp_err_t wifi_ret = WifiServiceInit();
@@ -164,6 +249,16 @@ void app_main(void)
 
     while (true)
     {
+        EventBits_t bits =
+            xEventGroupWaitBits(state_event_group, STATE_EVENT_INPUT_CHANGED, pdTRUE, pdFALSE, pdMS_TO_TICKS(100));
+
+        if ((bits & STATE_EVENT_INPUT_CHANGED) ||
+            (state_info_tick + pdMS_TO_TICKS(CONFIG_STATE_SENDING_PERIOD) < xTaskGetTickCount()))
+        {
+            SendState();
+            state_info_tick = xTaskGetTickCount();
+        }
+
 #if CONFIG_SYS_SENDING_PERIOD
         /* System information sending */
         if (WifiServiceIsConnected() &&
@@ -181,14 +276,6 @@ void app_main(void)
             sys_info_tick = xTaskGetTickCount();
         }
 #endif /* CONFIG_SYS_SENDING_PERIOD */
-
-        if (state_info_tick + pdMS_TO_TICKS(CONFIG_STATE_SENDING_PERIOD) < xTaskGetTickCount())
-        {
-            SendState();
-            state_info_tick = xTaskGetTickCount();
-        }
-
-        vTaskDelay(pdMS_TO_TICKS(10));
     }
 }
 
@@ -221,12 +308,16 @@ int32_t SendState(void)
         return -1;
     }
 
+    cJSON_AddNumberToObject(message, "opened", IS_GATE_OPENED() ? 1 : 0);
+    cJSON_AddNumberToObject(message, "closed", IS_GATE_CLOSED() ? 1 : 0);
     cJSON_AddBoolToObject(message, "in1", IS_IN_ACTIVE_1());
     cJSON_AddBoolToObject(message, "in2", IS_IN_ACTIVE_2());
+    cJSON_AddNumberToObject(message, "open_counter", state_info.open_count);
+    cJSON_AddNumberToObject(message, "close_counter", state_info.close_count);
 
     char *msg_to_send = cJSON_PrintUnformatted(message);
 
-    if (MQTT_Send("sys", msg_to_send) == MQTT_SERVICE_OK)
+    if (MQTT_Send("state", msg_to_send) == MQTT_SERVICE_OK)
     {
         retval = strlen(msg_to_send);
     }
@@ -268,6 +359,7 @@ int32_t SendSysInfo(sys_info_t *sys_info)
 #if CONFIG_SYS_TEMP_SENSOR_ENABLE
     cJSON_AddNumberToObject(message, "Temp", roundf(sys_info->temp));
 #endif /* CONFIG_SYS_TEMP_SENSOR_ENABLE */
+    WifiServiceGetIpAddress(sys_info->ip_addr, sizeof(sys_info->ip_addr));
     cJSON_AddStringToObject(message, "IP", sys_info->ip_addr);
 
     /* Get WiFi RSSI */

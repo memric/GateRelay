@@ -55,6 +55,7 @@ extern const uint8_t mqtt_pem_end[] asm("_binary_mqtt_cert_pem_end");
 #endif /* CONFIG_MQTT_TLS_EN */
 
 extern void relay_pulse(uint8_t relay_num);
+extern void gate_set(bool open);
 static void MQTT_DataReceived(char *topic, int tlen, char *data, int dlen);
 static void MQTT_Task(void *arg);
 
@@ -205,7 +206,6 @@ static void MQTT_DataReceived(char *topic, int tlen, char *data, int dlen)
         return;
     }
 
-    /* Enable request */
     if (MQTT_CHECK_STR(topic, CONFIG_MQTT_TOPIC "/set/relay", tlen))
     {
         if (MQTT_CHECK_STR(value_str, "1", dlen))
@@ -217,6 +217,19 @@ static void MQTT_DataReceived(char *topic, int tlen, char *data, int dlen)
         {
             ESP_LOGI(TAG, "Disable request");
             relay_pulse(2);
+        }
+    }
+    if (MQTT_CHECK_STR(topic, CONFIG_MQTT_TOPIC "/set/open", tlen))
+    {
+        if (MQTT_CHECK_STR(value_str, "0", dlen))
+        {
+            ESP_LOGI(TAG, "Close gate");
+            gate_set(false);
+        }
+        else if (MQTT_CHECK_STR(value_str, "1", dlen))
+        {
+            ESP_LOGI(TAG, "Open gate");
+            gate_set(true);
         }
     }
     else
