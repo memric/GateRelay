@@ -361,13 +361,14 @@ int32_t SendSysInfo(sys_info_t *sys_info)
     cJSON_AddStringToObject(message, "app", app_desc->version);
     cJSON_AddStringToObject(message, "idf", esp_get_idf_version());
     
-    /* Calculate lifetime in days, hours, and seconds */
+    /* Calculate lifetime in days, hours, minutes, and seconds */
     uint32_t lifetime_seconds = pdTICKS_TO_MS(xTaskGetTickCount()) / 1000;
     uint32_t days = lifetime_seconds / 86400;
     uint32_t hours = (lifetime_seconds % 86400) / 3600;
-    uint32_t seconds = lifetime_seconds % 3600;
+    uint32_t minutes = (lifetime_seconds % 3600) / 60;
+    uint32_t seconds = lifetime_seconds % 60;
     char lifetime_str[32];
-    snprintf(lifetime_str, sizeof(lifetime_str), "%lud %luh %lus", days, hours, seconds);
+    snprintf(lifetime_str, sizeof(lifetime_str), "%lud %luh %lum %lus", days, hours, minutes, seconds);
     cJSON_AddStringToObject(message, "lifetime", lifetime_str);
     
     cJSON_AddNumberToObject(message, "recon", WifiServiceGetReconnectCounter());
