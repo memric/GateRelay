@@ -223,12 +223,12 @@ static void MQTT_DataReceived(char *topic, int tlen, char *data, int dlen)
     {
         if (MQTT_CHECK_STR(value_str, "0", dlen))
         {
-            ESP_LOGI(TAG, "Close gate");
+            ESP_LOGI(TAG, "Close command");
             gate_set(false);
         }
         else if (MQTT_CHECK_STR(value_str, "1", dlen))
         {
-            ESP_LOGI(TAG, "Open gate");
+            ESP_LOGI(TAG, "Open command");
             gate_set(true);
         }
     }

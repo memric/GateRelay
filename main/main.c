@@ -69,6 +69,10 @@
 
 #define STATE_EVENT_INPUT_CHANGED BIT0
 
+/* Time to wait for the mechanical gate contacts to stop bouncing before the
+ * new state is sampled. Tune to your sensor (20-100 ms is typical). */
+#define INPUT_DEBOUNCE_MS 80
+
 typedef struct
 {
 #if CONFIG_SYS_TEMP_SENSOR_ENABLE
@@ -112,30 +116,10 @@ int32_t SendSysInfo(sys_info_t *sys_info);
 
 static void IRAM_ATTR input_gpio_isr_handler(void *arg)
 {
-    // gpio_num_t gpio_num                   = (gpio_num_t) (uintptr_t) arg;
     BaseType_t higher_priority_task_woken = pdFALSE;
-    // const bool pin_level                   = gpio_get_level(gpio_num) != 0;
 
-    if (IS_GATE_OPENED())
-    {
-        state_info.open_count++;
-        state_info.last_open_time = xTaskGetTickCount();
-    }
-    else if (IS_GATE_CLOSED())
-    {
-        state_info.close_count++;
-        state_info.last_close_time = xTaskGetTickCount();
-    }
-
-    // if (gpio_num == IN1_PIN)
-    // {
-    //     // TODO
-    // }
-    // else if (gpio_num == IN2_PIN)
-    // {
-    //     // TODO
-    // }
-
+    /* Do not sample GPIOs here: during contact bounce levels are unstable.
+     * Just wake the main task; it debounces and samples the stable state. */
     xEventGroupSetBitsFromISR(state_event_group, STATE_EVENT_INPUT_CHANGED, &higher_priority_task_woken);
 
     if (higher_priority_task_woken != pdFALSE)
@@ -160,10 +144,12 @@ void gate_set(bool open)
 {
     if (open && IS_GATE_CLOSED())
     {
+        ESP_LOGI(TAG, "Open gate");
         RELAY_PULSE(OPEN_CLOSE_RELAY);
     }
     else if (!open && IS_GATE_OPENED())
     {
+        ESP_LOGI(TAG, "Close gate");
         RELAY_PULSE(OPEN_CLOSE_RELAY);
     }
 }
@@ -249,9 +235,30 @@ void app_main(void)
 
     while (true)
     {
-        EventBits_t bits =
-            xEventGroupWaitBits(state_event_group, STATE_EVENT_INPUT_CHANGED, pdTRUE, pdFALSE, pdMS_TO_TICKS(100));
+        EventBits_t bits = xEventGroupWaitBits(
+            state_event_group, STATE_EVENT_INPUT_CHANGED, pdTRUE, pdFALSE, pdMS_TO_TICKS(100)
+        );
 
+        if (bits & STATE_EVENT_INPUT_CHANGED)
+        {
+            /* Debounce: wait until bouncing stops, then consume any extra
+             * edges that arrived during the settling window. */
+            vTaskDelay(pdMS_TO_TICKS(INPUT_DEBOUNCE_MS));
+            xEventGroupClearBits(state_event_group, STATE_EVENT_INPUT_CHANGED);
+
+            if (IS_GATE_OPENED())
+            {
+                state_info.open_count++;
+                state_info.last_open_time = xTaskGetTickCount();
+            }
+            else if (IS_GATE_CLOSED())
+            {
+                state_info.close_count++;
+                state_info.last_close_time = xTaskGetTickCount();
+            }
+        }
+
+        /* Send state on change or timeout */
         if ((bits & STATE_EVENT_INPUT_CHANGED) ||
             (state_info_tick + pdMS_TO_TICKS(CONFIG_STATE_SENDING_PERIOD) < xTaskGetTickCount()))
         {
@@ -351,21 +358,50 @@ int32_t SendSysInfo(sys_info_t *sys_info)
     }
 
     const esp_app_desc_t *app_desc = esp_app_get_description();
-    cJSON_AddStringToObject(message, "AppVer", app_desc->version);
-    cJSON_AddStringToObject(message, "IdfVer", esp_get_idf_version());
-    cJSON_AddNumberToObject(message, "LifeTime", pdTICKS_TO_MS(xTaskGetTickCount()) / 1000);
-    cJSON_AddNumberToObject(message, "ResetReason", esp_reset_reason());
-    cJSON_AddNumberToObject(message, "ReconnCntr", WifiServiceGetReconnectCounter());
+    cJSON_AddStringToObject(message, "app", app_desc->version);
+    cJSON_AddStringToObject(message, "idf", esp_get_idf_version());
+    
+    /* Calculate lifetime in days, hours, and seconds */
+    uint32_t lifetime_seconds = pdTICKS_TO_MS(xTaskGetTickCount()) / 1000;
+    uint32_t days = lifetime_seconds / 86400;
+    uint32_t hours = (lifetime_seconds % 86400) / 3600;
+    uint32_t seconds = lifetime_seconds % 3600;
+    char lifetime_str[32];
+    snprintf(lifetime_str, sizeof(lifetime_str), "%lud %luh %lus", days, hours, seconds);
+    cJSON_AddStringToObject(message, "lifetime", lifetime_str);
+    
+    cJSON_AddNumberToObject(message, "recon", WifiServiceGetReconnectCounter());
 #if CONFIG_SYS_TEMP_SENSOR_ENABLE
-    cJSON_AddNumberToObject(message, "Temp", roundf(sys_info->temp));
+    cJSON_AddNumberToObject(message, "temp", roundf(sys_info->temp));
 #endif /* CONFIG_SYS_TEMP_SENSOR_ENABLE */
     WifiServiceGetIpAddress(sys_info->ip_addr, sizeof(sys_info->ip_addr));
-    cJSON_AddStringToObject(message, "IP", sys_info->ip_addr);
+    cJSON_AddStringToObject(message, "ip", sys_info->ip_addr);
 
     /* Get WiFi RSSI */
     wifi_ap_record_t ap_info;
     ESP_ERROR_CHECK(esp_wifi_sta_get_ap_info(&ap_info));
-    cJSON_AddNumberToObject(message, "WiFiRSSI", ap_info.rssi);
+    cJSON_AddNumberToObject(message, "rssi", ap_info.rssi);
+
+    switch (esp_reset_reason())
+    {
+    case ESP_RST_POWERON:
+        cJSON_AddStringToObject(message, "reset_reason", "poweron");
+        break;
+    case ESP_RST_SW:
+        cJSON_AddStringToObject(message, "reset_reason", "software");
+        break;
+    case ESP_RST_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_INT_WDT:
+        cJSON_AddStringToObject(message, "reset_reason", "watchdog");
+        break;
+    case ESP_RST_PANIC:
+        cJSON_AddStringToObject(message, "reset_reason", "panic");
+        break;
+    default:
+        cJSON_AddStringToObject(message, "reset_reason", "unknown");
+        break;
+    }
 
     char *msg_to_send = cJSON_PrintUnformatted(message);
 
