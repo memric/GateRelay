@@ -44,8 +44,11 @@
 #define RELAY_ON(r)           K_ON_##r()
 #define RELAY_OFF(r)          K_OFF_##r()
 #define RELAY_TIMER_CREATE(r)                                                                                          \
-    relay_timer_##r =                                                                                                  \
-        xTimerCreate("Relay" #r, pdMS_TO_TICKS(CONFIG_RELAY_PULSE_DURATION), pdFALSE, 0, RelayTimerCallback)
+    {                                                                                                                  \
+        relay_timer_##r =                                                                                              \
+            xTimerCreate("Relay" #r, pdMS_TO_TICKS(CONFIG_RELAY_PULSE_DURATION), pdFALSE, 0, RelayTimerCallback);      \
+        assert(relay_timer_##r != NULL);                                                                               \
+    }
 #define RELAY_PULSE(r)                                                                                                 \
     {                                                                                                                  \
         RELAY_ON(r);                                                                                                   \
@@ -120,7 +123,10 @@ static void IRAM_ATTR input_gpio_isr_handler(void *arg)
 
     /* Do not sample GPIOs here: during contact bounce levels are unstable.
      * Just wake the main task; it debounces and samples the stable state. */
-    xEventGroupSetBitsFromISR(state_event_group, STATE_EVENT_INPUT_CHANGED, &higher_priority_task_woken);
+    if (state_event_group != NULL)
+    {
+        xEventGroupSetBitsFromISR(state_event_group, STATE_EVENT_INPUT_CHANGED, &higher_priority_task_woken);
+    }
 
     if (higher_priority_task_woken != pdFALSE)
     {
@@ -181,6 +187,7 @@ void app_main(void)
 
     /* Create LED timer */
     led_timer = xTimerCreate("LED", pdMS_TO_TICKS(10), pdFALSE, 0, LedTimerCallback);
+    assert(led_timer != NULL);
 
     /* Create relay timers */
     RELAY_TIMER_CREATE(1);
@@ -218,9 +225,17 @@ void app_main(void)
     if (state_event_group == NULL)
     {
         state_event_group = xEventGroupCreate();
+        if (state_event_group == NULL)
+        {
+            ESP_LOGE(TAG, "Failed to create state_event_group");
+        }
     }
 
-    ESP_ERROR_CHECK(gpio_install_isr_service(0));
+    esp_err_t isr_ret = gpio_install_isr_service(0);
+    if (isr_ret != ESP_OK && isr_ret != ESP_ERR_INVALID_STATE)
+    {
+        ESP_ERROR_CHECK(isr_ret);
+    }
     ESP_ERROR_CHECK(gpio_isr_handler_add(IN1_PIN, input_gpio_isr_handler, (void *) (uintptr_t) IN1_PIN));
     ESP_ERROR_CHECK(gpio_isr_handler_add(IN2_PIN, input_gpio_isr_handler, (void *) (uintptr_t) IN2_PIN));
 
@@ -272,7 +287,11 @@ void app_main(void)
             (sys_info_tick + pdMS_TO_TICKS(CONFIG_SYS_SENDING_PERIOD) < xTaskGetTickCount()))
         {
 #if CONFIG_SYS_TEMP_SENSOR_ENABLE
-            ESP_ERROR_CHECK(temperature_sensor_get_celsius(temp_sensor, &sys_info.temp));
+            esp_err_t temp_ret = temperature_sensor_get_celsius(temp_sensor, &sys_info.temp);
+            if (temp_ret != ESP_OK)
+            {
+                ESP_LOGW(TAG, "Failed to read temperature sensor: %s", esp_err_to_name(temp_ret));
+            }
 #endif /* CONFIG_SYS_TEMP_SENSOR_ENABLE */
 
             if (SendSysInfo(&sys_info) > 0)
@@ -323,16 +342,19 @@ int32_t SendState(void)
     cJSON_AddNumberToObject(message, "close_counter", state_info.close_count);
 
     char *msg_to_send = cJSON_PrintUnformatted(message);
+    if (msg_to_send == NULL)
+    {
+        ESP_LOGE(TAG, "Failed to serialize state JSON (OOM)");
+        cJSON_Delete(message);
+        return -1;
+    }
 
     if (MQTT_Send("state", msg_to_send) == MQTT_SERVICE_OK)
     {
-        retval = strlen(msg_to_send);
+        retval = (int32_t) strlen(msg_to_send);
     }
 
-    if (msg_to_send != NULL)
-    {
-        free(msg_to_send);
-    }
+    free(msg_to_send);
 
     cJSON_Delete(message);
 #endif /* CONFIG_MQTT_EN */
@@ -370,7 +392,7 @@ int32_t SendSysInfo(sys_info_t *sys_info)
     char lifetime_str[32];
     snprintf(lifetime_str, sizeof(lifetime_str), "%lud %luh %lum %lus", days, hours, minutes, seconds);
     cJSON_AddStringToObject(message, "lifetime", lifetime_str);
-    
+
     cJSON_AddNumberToObject(message, "recon", WifiServiceGetReconnectCounter());
 #if CONFIG_SYS_TEMP_SENSOR_ENABLE
     cJSON_AddNumberToObject(message, "temp", roundf(sys_info->temp));
@@ -380,8 +402,14 @@ int32_t SendSysInfo(sys_info_t *sys_info)
 
     /* Get WiFi RSSI */
     wifi_ap_record_t ap_info;
-    ESP_ERROR_CHECK(esp_wifi_sta_get_ap_info(&ap_info));
-    cJSON_AddNumberToObject(message, "rssi", ap_info.rssi);
+    if (esp_wifi_sta_get_ap_info(&ap_info) == ESP_OK)
+    {
+        cJSON_AddNumberToObject(message, "rssi", ap_info.rssi);
+    }
+    else
+    {
+        cJSON_AddNumberToObject(message, "rssi", 0);
+    }
 
     switch (esp_reset_reason())
     {
@@ -405,16 +433,19 @@ int32_t SendSysInfo(sys_info_t *sys_info)
     }
 
     char *msg_to_send = cJSON_PrintUnformatted(message);
+    if (msg_to_send == NULL)
+    {
+        ESP_LOGE(TAG, "Failed to serialize sys info JSON (OOM)");
+        cJSON_Delete(message);
+        return -1;
+    }
 
     if (MQTT_Send("sys", msg_to_send) == MQTT_SERVICE_OK)
     {
-        retval = strlen(msg_to_send);
+        retval = (int32_t) strlen(msg_to_send);
     }
 
-    if (msg_to_send != NULL)
-    {
-        free(msg_to_send);
-    }
+    free(msg_to_send);
 
     cJSON_Delete(message);
 #endif /* CONFIG_MQTT_EN */
