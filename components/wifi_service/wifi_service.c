@@ -1,7 +1,7 @@
 /**
  * @file wifi_service.c
  * @brief WiFi service implementation for ESP32-C3
- * 
+ *
  * This module provides WiFi connectivity management including:
  * - WiFi initialization and configuration
  * - Automatic reconnection handling
@@ -46,10 +46,10 @@ void WifiServiceThread(void *argument);
 
 /**
  * @brief WiFi and IP event handler
- * 
+ *
  * Handles WiFi events such as connection start, disconnection, and IP address acquisition.
  * Manages retry logic and event group signaling.
- * 
+ *
  * @param[in] arg      Opaque pointer (not used)
  * @param[in] event_base Event base (WIFI_EVENT or IP_EVENT)
  * @param[in] event_id   Specific event ID
@@ -92,19 +92,25 @@ static void WifiServiceEventHandler(void *arg, esp_event_base_t event_base, int3
 
 /**
  * @brief Initialize WiFi service
- * 
+ *
  * Initializes WiFi subsystem including:
  * - Creates RTOS objects (timer, event group, semaphore)
  * - Configures network interface and WiFi stack
  * - Registers event handlers
  * - Starts WiFi connection thread
- * 
+ *
  * @return ESP_OK on success, ESP_ERR_NO_MEM if RTOS object creation fails
  */
 esp_err_t WifiServiceInit(void)
 {
     /* Create reconnect timer */
-    reconn_timer       = xTimerCreate("Reconnect", pdMS_TO_TICKS(CONFIG_WIFI_RECONNECT_TIMER * 1000), pdFALSE, 0, ReconnectTimerCallback);
+    reconn_timer = xTimerCreate(
+        "Reconnect",
+        pdMS_TO_TICKS(CONFIG_WIFI_RECONNECT_TIMER * 1000),
+        pdFALSE,
+        0,
+        ReconnectTimerCallback
+    );
     /* Create event group for WiFi events */
     s_wifi_event_group = xEventGroupCreate();
     /* Create mutex semaphore */
@@ -127,10 +133,18 @@ esp_err_t WifiServiceInit(void)
     esp_event_handler_instance_t instance_any_id;
     esp_event_handler_instance_t instance_got_ip;
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        WIFI_EVENT, ESP_EVENT_ANY_ID, &WifiServiceEventHandler, NULL, &instance_any_id
+        WIFI_EVENT,
+        ESP_EVENT_ANY_ID,
+        &WifiServiceEventHandler,
+        NULL,
+        &instance_any_id
     ));
     ESP_ERROR_CHECK(esp_event_handler_instance_register(
-        IP_EVENT, IP_EVENT_STA_GOT_IP, &WifiServiceEventHandler, NULL, &instance_got_ip
+        IP_EVENT,
+        IP_EVENT_STA_GOT_IP,
+        &WifiServiceEventHandler,
+        NULL,
+        &instance_got_ip
     ));
 
     wifi_config_t wifi_config = {
@@ -172,10 +186,10 @@ esp_err_t WifiServiceInit(void)
 
 /**
  * @brief Timer callback for WiFi reconnection
- * 
+ *
  * Called by the reconnection timer when it expires. Resets retry counter
  * and attempts to reconnect to the configured WiFi network.
- * 
+ *
  * @param[in] xTimer Handle to the timer that triggered the callback
  */
 void ReconnectTimerCallback(TimerHandle_t xTimer)
@@ -186,12 +200,12 @@ void ReconnectTimerCallback(TimerHandle_t xTimer)
 
 /**
  * @brief WiFi service main thread
- * 
+ *
  * Monitors WiFi event group for connection/disconnection events.
  * On successful connection, initializes OTA and MQTT services.
  * On disconnection, starts the reconnection timer.
  * Runs continuously with periodic event checking.
- * 
+ *
  * @param[in] argument Thread argument (not used)
  */
 void WifiServiceThread(void *argument)
@@ -204,7 +218,11 @@ void WifiServiceThread(void *argument)
         if (s_wifi_event_group)
         {
             EventBits_t bits = xEventGroupWaitBits(
-                s_wifi_event_group, WIFI_CONNECTED_BIT | WIFI_FAIL_BIT, pdTRUE, pdFALSE, pdMS_TO_TICKS(300)
+                s_wifi_event_group,
+                WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
+                pdTRUE,
+                pdFALSE,
+                pdMS_TO_TICKS(300)
             );
 
             /* xEventGroupWaitBits() returns the bits before the call returned, hence we can test which event actually
@@ -219,11 +237,6 @@ void WifiServiceThread(void *argument)
                 WIFI_SERVICE_UNLOCK();
 
 #if CONFIG_SYS_OTA_ENABLE
-                if (OTA_Deinit() != 0)
-                {
-                    ESP_LOGE(TAG, "OTA deinitialization error");
-                }
-
                 /* Start OTA task */
                 if (OTA_Init() != 0)
                 {
@@ -232,8 +245,6 @@ void WifiServiceThread(void *argument)
 #endif /* CONFIG_SYS_OTA_ENABLE */
 
 #if CONFIG_MQTT_EN
-                MQTT_ServiceDeinit();
-
                 /* Start MQTT service */
                 if (MQTT_ServiceInit() != MQTT_SERVICE_OK)
                 {
@@ -243,6 +254,18 @@ void WifiServiceThread(void *argument)
             }
             else if (bits & WIFI_FAIL_BIT)
             {
+#if CONFIG_SYS_OTA_ENABLE
+                /* Stop OTA task */
+                if (OTA_Deinit() != 0)
+                {
+                    ESP_LOGE(TAG, "OTA deinitialization error");
+                }
+#endif /* CONFIG_SYS_OTA_ENABLE */
+
+#if CONFIG_MQTT_EN
+                MQTT_ServiceDeinit();
+#endif /* CONFIG_MQTT_EN */
+
                 ESP_LOGI(TAG, "Failed to connect to SSID:%s", CONFIG_WIFI_SSID);
                 ESP_LOGI(TAG, "Will try to reconnect 1 min later");
 
@@ -258,10 +281,10 @@ void WifiServiceThread(void *argument)
 
 /**
  * @brief Check WiFi connection status
- * 
+ *
  * Thread-safe function to determine if the device is currently connected
  * to the configured WiFi network and has obtained an IP address.
- * 
+ *
  * @return true if connected, false otherwise
  */
 bool WifiServiceIsConnected(void)
@@ -277,10 +300,10 @@ bool WifiServiceIsConnected(void)
 
 /**
  * @brief Get WiFi reconnection counter
- * 
+ *
  * Retrieves the total number of successful WiFi connections.
  * Thread-safe access to the internal reconnection counter.
- * 
+ *
  * @return Number of successful connections
  */
 uint32_t WifiServiceGetReconnectCounter(void)
@@ -296,10 +319,10 @@ uint32_t WifiServiceGetReconnectCounter(void)
 
 /**
  * @brief Get current IP address
- * 
+ *
  * Copies the current IP address string into the provided buffer.
  * Thread-safe access to the internal IP address storage.
- * 
+ *
  * @param[out] buffer       Buffer to store the IP address string
  * @param[in]  buffer_size  Size of the provided buffer
  */

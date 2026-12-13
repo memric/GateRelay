@@ -157,7 +157,12 @@ uint32_t MQTT_ServiceInit(void)
 
     MQTT_AppStart();
 
-    xTaskCreate(MQTT_Task, "MQTT Task", 1024 * 4, NULL, 3, &mqtt_task);
+    if (xTaskCreate(MQTT_Task, "MQTT Task", 1024 * 4, NULL, 3, &mqtt_task) != pdPASS)
+    {
+        ESP_LOGE(TAG, "Failed to create MQTT task");
+        mqtt_task = NULL;
+        return MQTT_SERVICE_ERR;
+    }
 
     return MQTT_SERVICE_OK;
 }
@@ -169,17 +174,10 @@ uint32_t MQTT_ServiceInit(void)
  */
 uint32_t MQTT_ServiceDeinit(void)
 {
-    if (mqtt_client != NULL)
+    if (mqtt_client != NULL && mqtt_task != NULL)
     {
-        if (mqtt_task != NULL)
-        {
-            vTaskDelete(mqtt_task);
-            mqtt_task = NULL;
-        }
-
-        esp_mqtt_client_stop(mqtt_client);
-        esp_mqtt_client_destroy(mqtt_client);
-        mqtt_client = NULL;
+            /*Request task stop via Direct-to-Task Notification*/
+            xTaskNotifyGive(mqtt_task);
     }
 
     return MQTT_SERVICE_OK;
@@ -296,7 +294,18 @@ static void MQTT_Task(void *arg)
 
     while (1)
     {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        /* Block until notified or timeout to allow stop requests */
+        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(100)) == pdTRUE)
+        {
+            esp_mqtt_client_stop(mqtt_client);
+            esp_mqtt_client_unregister_event(mqtt_client, ESP_EVENT_ANY_ID, mqtt_event_handler);
+            esp_mqtt_client_destroy(mqtt_client);
+            mqtt_client = NULL;
+        
+            /* Self-delete: clear handle so Deinit knows the task has exited */
+            mqtt_task = NULL;
+            vTaskDelete(NULL);
+        }
 
 #if CONFIG_MQTT_LWT_EN
         if (lwt_tick + pdMS_TO_TICKS(CONFIG_MQTT_LWT_PERIOD) < xTaskGetTickCount())
@@ -308,4 +317,5 @@ static void MQTT_Task(void *arg)
         }
 #endif /* CONFIG_MQTT_LWT_EN */
     }
+
 }
